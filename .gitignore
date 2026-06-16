@@ -1,0 +1,42 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+
+# Tauri build artifacts
+src-tauri/target/
+src-tauri/gen/schemas/
+
+# Logs
+*.log
+vite.log
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*.code-workspace
+
+# Environment
+.env
+.env.local
+.env.*.local
+
+# TypeScript cache
+*.tsbuildinfo
+
+# WASM files copied from onnxruntime-web (served by Vite plugin at dev time)
+public/wasm/
+
+# AI model (too large for git — download separately or use Git LFS)
+# public/models/u2netp.onnx
+
+# Temporary installers
+rustup-init.exe
