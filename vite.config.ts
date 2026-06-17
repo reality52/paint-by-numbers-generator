@@ -1,3 +1,4 @@
+/// <reference types="vitest/config" />
 import { defineConfig } from 'vite';
 import type { Plugin } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
@@ -58,6 +59,10 @@ function ortWasmPlugin(): Plugin {
 }
 
 export default defineConfig({
+  test: {
+    include: ['src/**/*.test.ts'],
+    environment: 'node',
+  },
   plugins: [
     ortWasmPlugin(),
     VitePWA({
