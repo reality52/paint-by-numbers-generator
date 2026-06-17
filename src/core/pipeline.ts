@@ -8,6 +8,7 @@ import type {
 import { TARGET_PX_PER_SUPERPIXEL } from './types';
 import { quantizeColors } from './quantizer';
 import { slicSegment } from './superpixel';
+import { rgbToLab } from './color-utils';
 import { mergeRegions, extractRegions } from './segmentation';
 import { detectContours } from './contour';
 import { runSaliencyDetection, createBoundaryMap } from './ai-segmentation';
@@ -82,10 +83,24 @@ export async function runPipelineCore(
   const effectiveIterations =
     effectiveSuperpixels > 2000 ? Math.min(config.slicIterations, 5) : config.slicIterations;
 
+  // Build a shared CIELAB buffer once — saves ~4 redundant rgbToLab scans across
+  // quantizeColors (Lloyd + final assignment) and slicSegment (SLIC + refine iteration).
+  // Dithering still uses per-pixel rgbToLab since error diffusion modifies pixel values.
+  onStep?.('lab-build', 0.0);
+  const labBuf = new Float32Array(pixelCount * 3);
+  for (let i = 0; i < pixelCount; i++) {
+    const o = i * 4;
+    const lab = rgbToLab({ r: data[o], g: data[o + 1], b: data[o + 2] });
+    labBuf[i * 3]     = lab.l;
+    labBuf[i * 3 + 1] = lab.a;
+    labBuf[i * 3 + 2] = lab.b;
+  }
+  onStep?.('lab-build', 0.05);
+
   // Step 1: Color quantization — k-means++ init + Lloyd + mapping (25%)
   const qProgress = makeSubProgress('quantizing', 0.05, 0.30, onStep);
   const { palette, indexed } = quantizeColors(
-    data, width, height, effectiveColors, config.useDithering, qProgress
+    data, width, height, effectiveColors, config.useDithering, qProgress, labBuf
   );
 
   await yieldFn?.();
@@ -107,7 +122,8 @@ export async function runPipelineCore(
     effectiveSuperpixels,
     config.compactness,
     effectiveIterations,
-    slicProgress
+    slicProgress,
+    labBuf
   );
   onStep?.('segmenting', 0.62);
 

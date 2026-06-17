@@ -9,7 +9,6 @@
 // This delivers ~3-4× speedup for K > 5000 with minimal quality loss.
 //
 // Distance comparison uses squared CIELAB (no sqrt) when compactness=0.
-import type { LAB } from './types';
 import { rgbToLab } from './color-utils';
 import type { ProgressFn } from './quantizer';
 
@@ -38,13 +37,14 @@ export function slicSegment(
   numSuperpixels: number,
   compactness: number,
   iterations: number,
-  onProgress?: ProgressFn
+  onProgress?: ProgressFn,
+  labBuf?: Float32Array
 ): Int32Array {
   // Multi-resolution path for large superpixel counts
   if (numSuperpixels > 5000 && width >= 200 && height >= 200) {
-    return slicMultiResolution(data, width, height, numSuperpixels, compactness, iterations, onProgress);
+    return slicMultiResolution(data, width, height, numSuperpixels, compactness, iterations, onProgress, labBuf);
   }
-  return slicSegmentCore(data, width, height, numSuperpixels, compactness, iterations, onProgress);
+  return slicSegmentCore(data, width, height, numSuperpixels, compactness, iterations, onProgress, labBuf);
 }
 
 /**
@@ -59,21 +59,28 @@ function slicSegmentCore(
   numSuperpixels: number,
   compactness: number,
   iterations: number,
-  onProgress?: ProgressFn
+  onProgress?: ProgressFn,
+  labBuf?: Float32Array
 ): Int32Array {
   const pixelCount = width * height;
 
-  // Build LAB buffer
-  onProgress?.(0.02);
-  const labBuf = new Float32Array(pixelCount * 3);
-  for (let i = 0; i < pixelCount; i++) {
-    const o = i * 4;
-    const lab = rgbToLab({ r: data[o], g: data[o + 1], b: data[o + 2] });
-    labBuf[i * 3] = lab.l;
-    labBuf[i * 3 + 1] = lab.a;
-    labBuf[i * 3 + 2] = lab.b;
+  // Build LAB buffer if not provided (multi-res downscaled path builds its own)
+  let ownLabBuf: Float32Array | undefined;
+  if (!labBuf) {
+    onProgress?.(0.02);
+    ownLabBuf = new Float32Array(pixelCount * 3);
+    for (let i = 0; i < pixelCount; i++) {
+      const o = i * 4;
+      const lab = rgbToLab({ r: data[o], g: data[o + 1], b: data[o + 2] });
+      ownLabBuf[i * 3] = lab.l;
+      ownLabBuf[i * 3 + 1] = lab.a;
+      ownLabBuf[i * 3 + 2] = lab.b;
+    }
+    onProgress?.(0.10);
+  } else {
+    onProgress?.(0.10);
   }
-  onProgress?.(0.10);
+  const lb = labBuf ?? ownLabBuf!;
 
   // Grid spacing
   const area = pixelCount;
@@ -91,9 +98,9 @@ function slicSegmentCore(
       const idx = cy * width + cx;
       const lo = idx * 3;
       clusters.push({
-        l: labBuf[lo],
-        a: labBuf[lo + 1],
-        b: labBuf[lo + 2],
+        l: lb[lo],
+        a: lb[lo + 1],
+        b: lb[lo + 2],
         x: cx,
         y: cy,
         count: 0,
@@ -123,12 +130,12 @@ function slicSegmentCore(
         const loD = (idx + width) * 3;
         const loU = (idx - width) * 3;
 
-        const gx = (labBuf[loR] - labBuf[loL]) ** 2 +
-                   (labBuf[loR + 1] - labBuf[loL + 1]) ** 2 +
-                   (labBuf[loR + 2] - labBuf[loL + 2]) ** 2;
-        const gy = (labBuf[loD] - labBuf[loU]) ** 2 +
-                   (labBuf[loD + 1] - labBuf[loU + 1]) ** 2 +
-                   (labBuf[loD + 2] - labBuf[loU + 2]) ** 2;
+        const gx = (lb[loR] - lb[loL]) ** 2 +
+                   (lb[loR + 1] - lb[loL + 1]) ** 2 +
+                   (lb[loR + 2] - lb[loL + 2]) ** 2;
+        const gy = (lb[loD] - lb[loU]) ** 2 +
+                   (lb[loD + 1] - lb[loU + 1]) ** 2 +
+                   (lb[loD + 2] - lb[loU + 2]) ** 2;
         const grad = gx + gy;
 
         if (grad < minGrad) {
@@ -142,9 +149,9 @@ function slicSegmentCore(
     const bIdx = bestY * width + bestX;
     clusters[k].x = bestX;
     clusters[k].y = bestY;
-    clusters[k].l = labBuf[bIdx * 3];
-    clusters[k].a = labBuf[bIdx * 3 + 1];
-    clusters[k].b = labBuf[bIdx * 3 + 2];
+    clusters[k].l = lb[bIdx * 3];
+    clusters[k].a = lb[bIdx * 3 + 1];
+    clusters[k].b = lb[bIdx * 3 + 2];
   }
 
   // Distance and label arrays
@@ -176,9 +183,9 @@ function slicSegmentCore(
           const idx = y * width + x;
           const lo = idx * 3;
 
-          const dL = labBuf[lo] - cl.l;
-          const dA = labBuf[lo + 1] - cl.a;
-          const dB = labBuf[lo + 2] - cl.b;
+          const dL = lb[lo] - cl.l;
+          const dA = lb[lo + 1] - cl.a;
+          const dB = lb[lo + 2] - cl.b;
           const dcSq = dL * dL + dA * dA + dB * dB;
           const dx = x - cl.x;
           const dy = y - cl.y;
@@ -211,9 +218,9 @@ function slicSegmentCore(
         if (k < 0 || k >= K) continue;
 
         const lo = idx * 3;
-        clusters[k].l += labBuf[lo];
-        clusters[k].a += labBuf[lo + 1];
-        clusters[k].b += labBuf[lo + 2];
+        clusters[k].l += lb[lo];
+        clusters[k].a += lb[lo + 1];
+        clusters[k].b += lb[lo + 2];
         clusters[k].x += x;
         clusters[k].y += y;
         clusters[k].count++;
@@ -260,7 +267,8 @@ function slicMultiResolution(
   numSuperpixels: number,
   compactness: number,
   iterations: number,
-  onProgress?: ProgressFn
+  onProgress?: ProgressFn,
+  labBuf?: Float32Array
 ): Int32Array {
   const factor = 2;
   const lowW = width >> 1;
@@ -289,7 +297,7 @@ function slicMultiResolution(
   onProgress?.(0.85);
 
   // 4. One full-res refinement iteration (85%–92%)
-  refineLabelsOneIteration(labels, data, width, height, compactness);
+  refineLabelsOneIteration(labels, data, width, height, compactness, labBuf);
   onProgress?.(0.92);
 
   // 5. Connectivity enforcement
@@ -374,19 +382,24 @@ function refineLabelsOneIteration(
   data: Uint8ClampedArray,
   width: number,
   height: number,
-  compactness: number
+  compactness: number,
+  labBuf?: Float32Array
 ): void {
   const pixelCount = width * height;
 
-  // Build LAB buffer
-  const labBuf = new Float32Array(pixelCount * 3);
-  for (let i = 0; i < pixelCount; i++) {
-    const o = i * 4;
-    const lab = rgbToLab({ r: data[o], g: data[o + 1], b: data[o + 2] });
-    labBuf[i * 3]     = lab.l;
-    labBuf[i * 3 + 1] = lab.a;
-    labBuf[i * 3 + 2] = lab.b;
+  // Build LAB buffer if not provided (shared pipeline buffer preferred)
+  let ownLabBuf: Float32Array | undefined;
+  if (!labBuf) {
+    ownLabBuf = new Float32Array(pixelCount * 3);
+    for (let i = 0; i < pixelCount; i++) {
+      const o = i * 4;
+      const lab = rgbToLab({ r: data[o], g: data[o + 1], b: data[o + 2] });
+      ownLabBuf[i * 3]     = lab.l;
+      ownLabBuf[i * 3 + 1] = lab.a;
+      ownLabBuf[i * 3 + 2] = lab.b;
+    }
   }
+  const lb = labBuf ?? ownLabBuf!;
 
   // Find max label → cluster count
   let K = 0;
@@ -408,9 +421,9 @@ function refineLabelsOneIteration(
       const i = y * width + x;
       const k = labels[i];
       const lo = i * 3;
-      cL[k] += labBuf[lo];
-      cA[k] += labBuf[lo + 1];
-      cB[k] += labBuf[lo + 2];
+      cL[k] += lb[lo];
+      cA[k] += lb[lo + 1];
+      cB[k] += lb[lo + 2];
       cX[k] += x;
       cY[k] += y;
       cCount[k]++;
@@ -453,9 +466,9 @@ function refineLabelsOneIteration(
       for (let x = xMin; x <= xMax; x++) {
         const i = y * width + x;
         const lo = i * 3;
-        const dL = labBuf[lo] - cl;
-        const dA = labBuf[lo + 1] - ca;
-        const dB = labBuf[lo + 2] - cb;
+        const dL = lb[lo] - cl;
+        const dA = lb[lo + 1] - ca;
+        const dB = lb[lo + 2] - cb;
         const dcSq = dL * dL + dA * dA + dB * dB;
         const dx = x - cx;
         const dy = y - cy;

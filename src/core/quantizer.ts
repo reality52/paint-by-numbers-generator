@@ -29,7 +29,8 @@ export function quantizeColors(
   height: number,
   numColors: number,
   useDithering: boolean,
-  onProgress?: ProgressFn
+  onProgress?: ProgressFn,
+  labBuf?: Float32Array
 ): { palette: RGB[]; indexed: Uint16Array } {
   const pixelCount = width * height;
 
@@ -99,15 +100,32 @@ export function quantizeColors(
         const pr = data[o], pg = data[o + 1], pb = data[o + 2];
         let bestIdx = 0;
         let bestDist = Infinity;
-        const pl = rgbToLab({ r: pr, g: pg, b: pb });
-        for (let j = 0; j < labPalette.length; j++) {
-          const dl = pl.l - labPalette[j].l;
-          const da = pl.a - labPalette[j].a;
-          const db = pl.b - labPalette[j].b;
-          const d = dl * dl + da * da + db * db;
-          if (d < bestDist) {
-            bestDist = d;
-            bestIdx = j;
+        if (labBuf) {
+          const lo = i * 3;
+          const plL = labBuf[lo];
+          const plA = labBuf[lo + 1];
+          const plB = labBuf[lo + 2];
+          for (let j = 0; j < labPalette.length; j++) {
+            const dl = plL - labPalette[j].l;
+            const da = plA - labPalette[j].a;
+            const db = plB - labPalette[j].b;
+            const d = dl * dl + da * da + db * db;
+            if (d < bestDist) {
+              bestDist = d;
+              bestIdx = j;
+            }
+          }
+        } else {
+          const pl = rgbToLab({ r: pr, g: pg, b: pb });
+          for (let j = 0; j < labPalette.length; j++) {
+            const dl = pl.l - labPalette[j].l;
+            const da = pl.a - labPalette[j].a;
+            const db = pl.b - labPalette[j].b;
+            const d = dl * dl + da * da + db * db;
+            if (d < bestDist) {
+              bestDist = d;
+              bestIdx = j;
+            }
           }
         }
         sums[bestIdx].r += pr;
@@ -158,15 +176,28 @@ export function quantizeColors(
       for (let x = 0; x < width; x++) {
         const i = rowStart + x;
         const o = i * 4;
-        const pr = data[o], pg = data[o + 1], pb = data[o + 2];
         let bestIdx = 0;
         let bestDist = Infinity;
-        const pl = rgbToLab({ r: pr, g: pg, b: pb });
-        for (let j = 0; j < finalLab.length; j++) {
-          const d = labDistance(pl, finalLab[j]);
-          if (d < bestDist) {
-            bestDist = d;
-            bestIdx = j;
+        if (labBuf) {
+          const lo = i * 3;
+          for (let j = 0; j < finalLab.length; j++) {
+            const dl = labBuf[lo] - finalLab[j].l;
+            const da = labBuf[lo + 1] - finalLab[j].a;
+            const db = labBuf[lo + 2] - finalLab[j].b;
+            const d = Math.sqrt(dl * dl + da * da + db * db);
+            if (d < bestDist) {
+              bestDist = d;
+              bestIdx = j;
+            }
+          }
+        } else {
+          const pl = rgbToLab({ r: data[o], g: data[o + 1], b: data[o + 2] });
+          for (let j = 0; j < finalLab.length; j++) {
+            const d = labDistance(pl, finalLab[j]);
+            if (d < bestDist) {
+              bestDist = d;
+              bestIdx = j;
+            }
           }
         }
         indexed[i] = bestIdx;
