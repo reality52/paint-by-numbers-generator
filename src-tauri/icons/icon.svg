@@ -1,9 +1,105 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="12" fill="#1a1a2e"/>
-  <circle cx="20" cy="22" r="8" fill="#e94560"/>
-  <circle cx="44" cy="22" r="8" fill="#0f3460"/>
-  <circle cx="32" cy="42" r="8" fill="#16213e"/>
-  <text x="20" y="26" text-anchor="middle" font-size="12" font-weight="bold" fill="white" font-family="sans-serif">1</text>
-  <text x="44" y="26" text-anchor="middle" font-size="12" font-weight="bold" fill="white" font-family="sans-serif">2</text>
-  <text x="32" y="46" text-anchor="middle" font-size="12" font-weight="bold" fill="white" font-family="sans-serif">3</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1e1e3a"/>
+      <stop offset="100%" stop-color="#16162e"/>
+    </linearGradient>
+    <linearGradient id="brush-handle" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#c4935a"/>
+      <stop offset="50%" stop-color="#a07240"/>
+      <stop offset="100%" stop-color="#8a6030"/>
+    </linearGradient>
+    <linearGradient id="brush-ferrule" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#d0d0d0"/>
+      <stop offset="100%" stop-color="#909090"/>
+    </linearGradient>
+    <linearGradient id="brush-tip" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#e8d8c8"/>
+      <stop offset="100%" stop-color="#d0c0a8"/>
+    </linearGradient>
+    <filter id="shadow" x="-10%" y="-10%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="2" stdDeviation="4" flood-color="#000" flood-opacity="0.3"/>
+    </filter>
+    <filter id="glow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="6" result="blur"/>
+      <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+
+  <!-- Background -->
+  <rect width="512" height="512" rx="96" fill="url(#bg)"/>
+
+  <!-- Subtle grid pattern suggesting number regions -->
+  <g opacity="0.06" stroke="#fff" stroke-width="1" fill="none">
+    <line x1="170" y1="140" x2="170" y2="340"/>
+    <line x1="260" y1="140" x2="260" y2="340"/>
+    <line x1="350" y1="140" x2="350" y2="340"/>
+    <line x1="120" y1="207" x2="400" y2="207"/>
+    <line x1="120" y1="274" x2="400" y2="274"/>
+  </g>
+
+  <!-- Main palette shape -->
+  <g filter="url(#shadow)">
+    <!-- Palette body - organic oval shape -->
+    <path d="M256 120 C340 110, 400 160, 400 230 C400 280, 380 320, 340 345 C310 365, 270 370, 256 370 C240 370, 200 365, 175 345 C140 320, 120 280, 120 230 C120 160, 170 115, 256 120Z" fill="#f5f0e8" opacity="0.95"/>
+    <!-- Thumb hole -->
+    <ellipse cx="220" cy="300" rx="28" ry="25" fill="#1e1e3a"/>
+  </g>
+
+  <!-- Color swatches with numbers (paint-by-numbers style) -->
+  <!-- Red swatch -->
+  <g filter="url(#shadow)">
+    <rect x="160" y="155" rx="8" width="70" height="62" fill="#e74c3c"/>
+    <text x="195" y="195" text-anchor="middle" font-size="28" font-weight="bold" fill="white" font-family="system-ui, sans-serif">1</text>
+  </g>
+
+  <!-- Blue swatch -->
+  <g filter="url(#shadow)">
+    <rect x="248" y="155" rx="8" width="70" height="62" fill="#3498db"/>
+    <text x="283" y="195" text-anchor="middle" font-size="28" font-weight="bold" fill="white" font-family="system-ui, sans-serif">2</text>
+  </g>
+
+  <!-- Green swatch -->
+  <g filter="url(#shadow)">
+    <rect x="160" y="232" rx="8" width="70" height="56" fill="#27ae60"/>
+    <text x="195" y="268" text-anchor="middle" font-size="28" font-weight="bold" fill="white" font-family="system-ui, sans-serif">3</text>
+  </g>
+
+  <!-- Yellow/orange swatch -->
+  <g filter="url(#shadow)">
+    <rect x="248" y="232" rx="8" width="70" height="56" fill="#f39c12"/>
+    <text x="283" y="268" text-anchor="middle" font-size="28" font-weight="bold" fill="white" font-family="system-ui, sans-serif">4</text>
+  </g>
+
+  <!-- Purple swatch (smaller, near thumb hole) -->
+  <g filter="url(#shadow)">
+    <rect x="332" y="195" rx="8" width="52" height="52" fill="#9b59b6"/>
+    <text x="358" y="229" text-anchor="middle" font-size="24" font-weight="bold" fill="white" font-family="system-ui, sans-serif">5</text>
+  </g>
+
+  <!-- Paintbrush -->
+  <g transform="rotate(-35, 380, 160)" filter="url(#shadow)">
+    <!-- Handle -->
+    <rect x="370" y="100" width="12" height="110" rx="6" fill="url(#brush-handle)"/>
+    <!-- Handle wood grain lines -->
+    <line x1="373" y1="120" x2="373" y2="190" stroke="#906830" stroke-width="0.5" opacity="0.4"/>
+    <line x1="379" y1="115" x2="379" y2="195" stroke="#906830" stroke-width="0.5" opacity="0.3"/>
+    <!-- Ferrule (metal band) -->
+    <rect x="368" y="208" width="16" height="16" rx="2" fill="url(#brush-ferrule)"/>
+    <line x1="368" y1="212" x2="384" y2="212" stroke="#aaa" stroke-width="0.5" opacity="0.5"/>
+    <line x1="368" y1="220" x2="384" y2="220" stroke="#aaa" stroke-width="0.5" opacity="0.5"/>
+    <!-- Bristles -->
+    <path d="M368 224 Q376 260, 376 275 Q365 270, 363 255 Z" fill="url(#brush-tip)"/>
+    <path d="M384 224 Q376 260, 376 275 Q389 270, 391 255 Z" fill="url(#brush-tip)"/>
+    <!-- Paint on brush tip -->
+    <path d="M367 258 Q376 280, 385 258" fill="#e74c3c" opacity="0.8"/>
+    <path d="M369 265 Q376 285, 383 265" fill="#3498db" opacity="0.6"/>
+  </g>
+
+  <!-- Subtle highlight on palette -->
+  <path d="M200 130 C260 122, 320 128, 360 145 C330 135, 280 128, 230 130Z" fill="white" opacity="0.15"/>
+
+  <!-- App name hint at bottom -->
+  <text x="256" y="430" text-anchor="middle" font-size="36" font-weight="700" fill="white" opacity="0.9" font-family="system-ui, -apple-system, sans-serif" letter-spacing="1">PbN</text>
+  <text x="256" y="458" text-anchor="middle" font-size="16" fill="white" opacity="0.45" font-family="system-ui, -apple-system, sans-serif" letter-spacing="3">GENERATOR</text>
 </svg>
