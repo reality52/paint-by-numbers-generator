@@ -1,6 +1,7 @@
 // ─── Number Placement ───────────────────────────────────────────────
 import type { Region, Point, PaletteColor, RGB } from './types';
 import { rgbToLab, labDistance, rgbToHex } from './color-utils';
+import type { ProgressFn } from './quantizer';
 
 /**
  * Assign each region a color index from the palette.
@@ -53,12 +54,18 @@ export function placeNumbers(
   regions: Region[],
   labels: Int32Array,
   width: number,
-  height: number
+  height: number,
+  onProgress?: ProgressFn
 ): void {
-  for (const region of regions) {
-    const center = findBestLabelPosition(region, labels, width, height);
-    region.center = center;
+  const total = regions.length;
+  for (let i = 0; i < total; i++) {
+    const center = findBestLabelPosition(regions[i], labels, width, height);
+    regions[i].center = center;
+    if (total > 0 && (i & 31) === 0) {
+      onProgress?.((i + 1) / total);
+    }
   }
+  onProgress?.(1.0);
 }
 
 /**

@@ -1,5 +1,6 @@
 // ─── Contour Detection ─────────────────────────────────────────────
 import type { ContourPath, Region, Point } from './types';
+import type { ProgressFn } from './quantizer';
 
 /**
  * Detect region boundaries using marching-squares.
@@ -9,13 +10,16 @@ export function detectContours(
   labels: Int32Array,
   width: number,
   height: number,
-  regions: Region[]
+  regions: Region[],
+  onProgress?: ProgressFn
 ): ContourPath[] {
   const contours: ContourPath[] = [];
+  const total = regions.length;
 
   // Build a boundary map: mark pixels where a neighbor has a different label
   // Use marching-squares on the dual grid (between pixels)
-  for (const region of regions) {
+  for (let i = 0; i < total; i++) {
+    const region = regions[i];
     const boundaryPoints = traceRegionBoundary(labels, width, height, region.id);
     if (boundaryPoints.length > 2) {
       // Simplify for cleaner rendering (epsilon=1 keeps all detail)
@@ -23,8 +27,11 @@ export function detectContours(
       region.contour = simplified;
       contours.push({ points: simplified, regionId: region.id });
     }
+    if (total > 0 && (i & 31) === 0) {
+      onProgress?.((i + 1) / total);
+    }
   }
-
+  onProgress?.(1.0);
   return contours;
 }
 

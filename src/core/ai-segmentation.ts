@@ -1,5 +1,12 @@
 // ─── AI Segmentation (U2-Net via ONNX Runtime) ─────────────────────
-import * as ort from 'onnxruntime-web/wasm';
+//
+// The onnxruntime-web runtime (~13 MB WASM + ~.mjs wrapper) is loaded LAZILY:
+// it is only fetched the first time the user actually runs the pipeline with
+// `useAiSegmentation: true`. Default users (AI off) pay zero cost on initial
+// load. The type-only import is erased at build time, so no ONNX code lands
+// in the worker bundle — Rollup/Vite splits the dynamic import into its own
+// chunk that the browser fetches only when `loadModel()` is called.
+import type * as ort from 'onnxruntime-web/wasm';
 
 const MODEL_URL = '/models/u2netp.onnx';
 const INPUT_SIZE = 320;
@@ -8,17 +15,26 @@ const INPUT_SIZE = 320;
 const MEAN = [0.485, 0.456, 0.406];
 const STD = [0.229, 0.224, 0.225];
 
+// Module handle for the dynamically-loaded ONNX runtime. `null` until
+// `loadModel()` is called for the first time; from then on it's stable.
+let ortRuntime: typeof ort | null = null;
 let session: ort.InferenceSession | null = null;
 
 /**
- * Load the U2-Net model. Returns the InferenceSession (cached after first call).
+ * Load the U2-Net model on first use and return the cached InferenceSession.
+ *
+ * Triggers a dynamic `import('onnxruntime-web/wasm')` so the runtime chunk
+ * (~.mjs wrapper, which itself fetches the WASM blob from /ort-wasm-*.wasm
+ * via the ortWasmPlugin) only loads when AI segmentation is actually used.
  */
 async function loadModel(): Promise<ort.InferenceSession> {
   if (session) return session;
 
+  const ort = await import('onnxruntime-web/wasm');
+  ortRuntime = ort;
+
   // Disable multi-threading (avoids SharedArrayBuffer + COOP/COEP requirements)
   ort.env.wasm.numThreads = 1;
-  // WASM files are served from root by ortWasmPlugin (Vite) or bundled in production
 
   session = await ort.InferenceSession.create(MODEL_URL, {
     executionProviders: ['wasm'],
@@ -45,9 +61,9 @@ export async function runSaliencyDetection(
   // 1. Preprocess: resize to 320x320, normalize to NCHW
   const inputData = preprocessImage(data, width, height);
 
-  // 2. Create input tensor
+  // 2. Create input tensor (ortRuntime is guaranteed non-null after loadModel)
   const inputName = model.inputNames[0];
-  const inputTensor = new ort.Tensor('float32', inputData, [1, 3, INPUT_SIZE, INPUT_SIZE]);
+  const inputTensor = new ortRuntime!.Tensor('float32', inputData, [1, 3, INPUT_SIZE, INPUT_SIZE]);
 
   // 3. Run inference
   const results = await model.run({ [inputName]: inputTensor });

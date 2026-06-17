@@ -26,6 +26,8 @@ export class App {
   private diamondPalette: PaletteColor[] | null = null;
   private processing = false;
   private sourceFileName = 'paint-by-numbers'; // base name for exports
+  private lastFile: File | null = null;
+  private lastLoadWidth = 0;
   private workerManager = new PipelineWorkerManager();
 
   // DOM refs
@@ -96,15 +98,19 @@ export class App {
               Настройки раскраски
             </div>
             <div class="control">
-              <div class="control__label">Количество цветов <span class="control__value" id="val-colors">${this.config.numColors}</span></div>
+              <div class="control__label">Авто-цвета <span class="control__value" id="val-colors">${this.config.numColors || 'Авто'}</span></div>
               <div style="display:flex;gap:6px;align-items:center">
-                <input type="range" id="range-colors" min="3" max="128" value="${this.config.numColors}" style="flex:1" />
+                <input type="range" id="range-colors" min="0" max="128" value="${this.config.numColors}" style="flex:1" />
                 <button class="toolbar__btn toolbar__btn--sm" id="btn-auto-colors" title="Авто-подбор цветов">Авто</button>
               </div>
             </div>
             <div class="control">
-              <div class="control__label">Детализация <span class="control__value" id="val-detail">${this.config.numSuperpixels}</span></div>
+              <div class="control__label">Детализация <span class="control__value" id="val-detail">${this.config.numSuperpixels || 'Авто'}</span></div>
               <input type="range" id="range-detail" min="0" max="32000" step="1000" value="${this.config.numSuperpixels}" />
+            </div>
+            <div class="control">
+              <div class="control__label">Качество <span class="control__value" id="val-quality">${this.config.maxWorkingWidth}px</span></div>
+              <input type="range" id="range-quality" min="400" max="4000" step="400" value="${this.config.maxWorkingWidth}" />
             </div>
             <div class="control">
               <div class="control__label">Сглаживание <span class="control__value" id="val-merge">${this.config.mergeThreshold}</span></div>
@@ -335,9 +341,10 @@ export class App {
       if (this.processedImage) this.process();
     });
 
-    // Sliders — PBN
-    this.bindRange('range-colors', 'val-colors', (v) => { this.config.numColors = v; });
-    this.bindRange('range-detail', 'val-detail', (v) => { this.config.numSuperpixels = v; });
+    // Sliders — PBN (with auto-label support for value 0)
+    this.bindRange('range-colors', 'val-colors', (v) => { this.config.numColors = v; }, '', true);
+    this.bindRange('range-detail', 'val-detail', (v) => { this.config.numSuperpixels = v; }, '', true);
+    this.bindRange('range-quality', 'val-quality', (v) => { this.config.maxWorkingWidth = v; }, 'px');
     this.bindRange('range-merge', 'val-merge', (v) => { this.config.mergeThreshold = v; });
     this.bindRange('range-compact', 'val-compact', (v) => { this.config.compactness = v; });
     this.bindRange('range-thickness', 'val-thickness', (v) => { this.config.contourThickness = v; });
@@ -381,12 +388,12 @@ export class App {
     document.getElementById('btn-copy')!.addEventListener('click', () => this.exportCopy());
   }
 
-  private bindRange(inputId: string, labelId: string, setter: (v: number) => void, suffix = ''): void {
+  private bindRange(inputId: string, labelId: string, setter: (v: number) => void, suffix = '', autoLabel = false): void {
     const input = document.getElementById(inputId) as HTMLInputElement;
     const label = document.getElementById(labelId)!;
     input.addEventListener('input', () => {
       const val = parseFloat(input.value);
-      label.textContent = val + suffix;
+      label.textContent = (autoLabel && val === 0) ? 'Авто' : val + suffix;
       setter(val);
     });
   }
@@ -417,8 +424,10 @@ export class App {
   private async handleFile(file: File): Promise<void> {
     this.toolbarTitle.textContent = file.name;
     this.sourceFileName = file.name.replace(/\.[^.]+$/, '') + '-pbn';
+    this.lastFile = file;
+    this.lastLoadWidth = this.config.maxWorkingWidth;
     try {
-      this.processedImage = await loadImage(file);
+      this.processedImage = await loadImage(file, this.config.maxWorkingWidth);
       this.processBtn.disabled = false;
       this.autoDetectColors(); // silent — no toast on file load
       (document.getElementById('btn-reset') as HTMLButtonElement).disabled = false;
@@ -432,6 +441,14 @@ export class App {
 
   private async process(): Promise<void> {
     if (!this.processedImage || this.processing) return;
+
+    // Reload with new quality if maxWorkingWidth changed since last load
+    if (this.lastFile && this.config.maxWorkingWidth !== this.lastLoadWidth) {
+      this.processedImage = await loadImage(this.lastFile, this.config.maxWorkingWidth);
+      this.lastLoadWidth = this.config.maxWorkingWidth;
+      this.autoDetectColors();
+    }
+
     this.processing = true;
     this.showProgress(true);
 
@@ -468,8 +485,21 @@ export class App {
       // Show canvas
       document.getElementById('canvas-empty')!.style.display = 'none';
       document.getElementById('canvas-wrapper')!.style.display = '';
-      const dims = ` ${this.canvas.width}×${this.canvas.height}`;
-      document.getElementById('zoom-label')!.textContent = dims;
+      // The toolbar dim label reflects what is actually painted on the canvas,
+      // which is `working` (downscaled when config.maxWorkingWidth is set). When
+      // a downscale did happen we also annotate the original dimensions so
+      // the user still has a hint about the source size.
+      if (this.processedImage && this.processedImage.scale < 1) {
+        const w = this.canvas.width;
+        const h = this.canvas.height;
+        const oW = this.processedImage.original.width;
+        const oH = this.processedImage.original.height;
+        document.getElementById('zoom-label')!.textContent =
+          ` ${w}×${h} (из ${oW}×${oH})`;
+      } else {
+        document.getElementById('zoom-label')!.textContent =
+          ` ${this.canvas.width}×${this.canvas.height}`;
+      }
 
     } catch (err) {
       console.error(err);
@@ -507,6 +537,8 @@ export class App {
     this.processedImage = null;
     this.result = null;
     this.diamondPalette = null;
+    this.lastFile = null;
+    this.lastLoadWidth = 0;
     document.getElementById('canvas-empty')!.style.display = '';
     document.getElementById('canvas-wrapper')!.style.display = 'none';
     document.getElementById('section-palette')!.style.display = 'none';

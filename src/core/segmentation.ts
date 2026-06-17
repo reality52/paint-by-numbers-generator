@@ -1,6 +1,7 @@
 // ─── Region Merging ─────────────────────────────────────────────────
 import type { RGB, Region, Rect } from './types';
 import { rgbToLab, labDistance, getRgb } from './color-utils';
+import type { ProgressFn } from './quantizer';
 
 /**
  * Merge superpixel regions by color similarity.
@@ -20,11 +21,13 @@ export function mergeRegions(
   height: number,
   threshold: number,
   minArea: number,
-  boundaryMap?: Uint8Array
+  boundaryMap?: Uint8Array,
+  onProgress?: ProgressFn
 ): void {
   const pixelCount = width * height;
 
-  // 1. Compute average LAB per unique label
+  // 1. Compute average LAB per unique label (the dominant pass for very large images)
+  onProgress?.(0.0);
   const labelSet = new Set<number>();
   for (let i = 0; i < pixelCount; i++) labelSet.add(labels[i]);
   const labelList = Array.from(labelSet).sort((a, b) => a - b);
@@ -65,6 +68,7 @@ export function mergeRegions(
   const adj = new Map<number, Set<number>>();
   for (let i = 0; i < n; i++) adj.set(i, new Set());
 
+  const PROGRESS_EVERY_ROWS = Math.max(1, Math.floor(height / 50));
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       const idx = y * width + x;
@@ -86,6 +90,10 @@ export function mergeRegions(
           adj.get(bi)!.add(li);
         }
       }
+    }
+    if (y % PROGRESS_EVERY_ROWS === 0) {
+      // Build phase uses 0%-55% of the merge range
+      onProgress?.(0.55 * (y / height));
     }
   }
 
@@ -148,6 +156,7 @@ export function mergeRegions(
   }
 
   // 4. Relabel pixels
+  onProgress?.(0.85);
   for (let i = 0; i < pixelCount; i++) {
     const idx = labelToIdx.get(labels[i])!;
     labels[i] = labelList[find(idx)];
@@ -155,6 +164,7 @@ export function mergeRegions(
 
   // 5. Compact labels to 0..N-1
   compactLabels(labels, pixelCount);
+  onProgress?.(1.0);
 }
 
 /**

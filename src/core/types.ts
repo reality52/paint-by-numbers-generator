@@ -53,6 +53,8 @@ export interface ProcessingConfig {
   outputScale: number;
   /** Use AI (U2-Net) object detection to prevent merging across object boundaries */
   useAiSegmentation: boolean;
+  /** Max working buffer width in pixels (0 = no downscale, use original). Images wider than this are uniformly downscaled before the pipeline for speed/memory. Export always uses the original full-resolution image. */
+  maxWorkingWidth: number;
 }
 
 export interface DiamondMosaicConfig {
@@ -79,11 +81,15 @@ export interface ImageData {
 }
 
 export interface ProcessedImage {
-  /** Original image data */
+  /** Original image data (full resolution) */
   original: ImageData;
-  /** Working-size image (may be downscaled for performance) */
+  /**
+   * Working-size image. The full pipeline now runs at original resolution,
+   * so `working` and `original` reference the same canvas. Kept for
+   * backwards compatibility with downstream consumers.
+   */
   working: ImageData;
-  /** Scale factor from original to working */
+  /** Scale factor from original to working (always 1 now) */
   scale: number;
 }
 
@@ -179,21 +185,30 @@ export interface AppState {
 
 // ─── Default Configurations ─────────────────────────────────────────
 
+/**
+ * Default max working width from `ProcessingConfig.maxWorkingWidth`.
+ * Used as a reference default both here and as the fallback in loadImage().
+ * 0 = no downscale (process at original resolution).
+ */
+export const DEFAULT_MAX_WORKING_WIDTH = 2000;
+
 export const DEFAULT_CONFIG: ProcessingConfig = {
-  numColors: 16,
-  numSuperpixels: 400,
+  numColors: 24,
+  /** 0 = auto-compute based on image size (target ~400 px per superpixel) */
+  numSuperpixels: 0,
   compactness: 0,
-  slicIterations: 10,
+  slicIterations: 5,
   mergeThreshold: 0,
-  minRegionArea: 100,
+  minRegionArea: 50,
   contourThickness: 0.5,
   numberFontSize: 6,
   showColors: true,
   showNumbers: true,
   showPalette: true,
   useDithering: true,
-  outputScale: 2,
+  outputScale: 1,
   useAiSegmentation: false,
+  maxWorkingWidth: DEFAULT_MAX_WORKING_WIDTH,
 };
 
 export const DEFAULT_DIAMOND_CONFIG: DiamondMosaicConfig = {
@@ -205,8 +220,20 @@ export const DEFAULT_DIAMOND_CONFIG: DiamondMosaicConfig = {
   backgroundColor: '#ffffff',
 };
 
-/** Maximum working dimension for processing (performance vs quality) */
-export const MAX_WORKING_SIZE = 800;
+/**
+ * Target pixels per superpixel for adaptive numSuperpixels calculation.
+ * When `numSuperpixels === 0` in the config, the pipeline computes
+ * `pixelCount / TARGET_PX_PER_SUPERPIXEL` to preserve consistent detail
+ * across different image sizes. ~400 px/sp gives roughly 20×20 pixel
+ * superpixels — fine enough for paint-by-numbers without being too slow.
+ */
+export const TARGET_PX_PER_SUPERPIXEL = 400;
+
+/**
+ * Progress callback for inline progress reporting inside pipeline stages.
+ * `frac` is in [0, 1] representing how far through the stage we are.
+ */
+export type ProgressFn = (frac: number) => void;
 
 /** LAB color space constants */
 export const LAB_EPSILON = 0.008856;

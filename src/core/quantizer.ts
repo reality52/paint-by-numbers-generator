@@ -1,160 +1,414 @@
-// ─── Median-Cut Color Quantizer ─────────────────────────────────────
-import type { RGB } from './types';
-import { rgbToLab, labDistance, getRgb, setRgb } from './color-utils';
+// ─── K-Means++ Color Quantizer ───────────────────────────────────
+//
+// Memory compact layout: every sampled pixel is stored as three plain
+// floats (pixR/pixG/pixB) instead of an `{r,g,b}` object. This removes
+// ~540 MB of V8 object overhead on a 4800×3195 image (15 M pixels).
+//
+// Palette initialisation uses k-means++ (probabilistic spreading in
+// CIELAB space), which gives better cluster coverage than median-cut,
+// especially with larger palettes (30+ colours). The initial centroids
+// are followed by 3 Lloyd iterations on the full pixel set.
+//
+// `medianCut()` is kept for auto-colors analysis (elbow-detection on
+// small samples) and `refinePalette()` for external callers.
 
-interface ColorBucket {
-  pixels: RGB[];
-  /** Precomputed LAB for first N representative pixels */
-  labCache?: Map<string, { l: number; a: number; b: number }>;
-}
+import type { RGB } from './types';
+import { rgbToLab, labDistance } from './color-utils';
+
+/** Progress callback (fraction in [0, 1]). */
+export type ProgressFn = (frac: number) => void;
 
 /**
- * Median-cut quantization: reduce an image to `numColors` colors.
- * Works in LAB space for perceptually uniform results.
+ * Quantize an image to `numColors` via k-means++ initialization followed
+ * by 3 Lloyd iterations in CIELAB space. Combines what was previously
+ * median-cut + refinePalette into a single pass with better initial spread.
  */
 export function quantizeColors(
   data: Uint8ClampedArray,
   width: number,
   height: number,
   numColors: number,
-  useDithering: boolean
+  useDithering: boolean,
+  onProgress?: ProgressFn
 ): { palette: RGB[]; indexed: Uint16Array } {
   const pixelCount = width * height;
 
-  // Sample pixels (skip fully transparent)
-  const pixels: RGB[] = [];
+  // Sample all opaque pixels into three Float32Arrays.
+  onProgress?.(0.0);
+  const pixR = new Float32Array(pixelCount);
+  const pixG = new Float32Array(pixelCount);
+  const pixB = new Float32Array(pixelCount);
+  let sampled = 0;
   for (let i = 0; i < pixelCount; i++) {
     const o = i * 4;
     if (data[o + 3] > 128) {
-      pixels.push({ r: data[o], g: data[o + 1], b: data[o + 2] });
+      pixR[sampled] = data[o];
+      pixG[sampled] = data[o + 1];
+      pixB[sampled] = data[o + 2];
+      sampled++;
     }
   }
 
-  if (pixels.length === 0) {
+  if (sampled === 0) {
     return { palette: [], indexed: new Uint16Array(pixelCount) };
   }
 
-  // Median cut
-  const palette = medianCut(pixels, numColors);
+  // ── 1. k-means++ initialisation on an adaptive subsample ─────────
+  // Scale sample size with image area so large photos (>4000 px wide)
+  // get more coverage. Floor 5000, ceil pixelCount/400, cap 20000.
+  onProgress?.(0.05);
+  const initSampleSize = Math.min(
+    Math.max(5000, Math.ceil(pixelCount / 400)),
+    20000,
+    sampled
+  );
+  const initR = new Float32Array(initSampleSize);
+  const initG = new Float32Array(initSampleSize);
+  const initB = new Float32Array(initSampleSize);
+  // Random-offset uniform subsample to avoid bias on periodic content
+  const step = Math.max(1, Math.floor(sampled / initSampleSize));
+  const offset = Math.floor(Math.random() * step);
+  let si = 0;
+  for (let i = offset; i < sampled && si < initSampleSize; i += step) {
+    initR[si] = pixR[i];
+    initG[si] = pixG[i];
+    initB[si] = pixB[i];
+    si++;
+  }
+  const actualInit = si;
 
-  // Map each pixel to nearest palette color
+  let palette = kMeansPlusPlusInit(initR, initG, initB, actualInit, numColors);
+  onProgress?.(0.12);
+
+  // ── 2. Lloyd iterations (k-means) on all pixels ─────────────────
+  const KM_ITERS = 3;
   const indexed = new Uint16Array(pixelCount);
-  const labPalette = palette.map(rgbToLab);
+  const PROGRESS_EVERY_ROWS = Math.max(1, Math.floor(height / 50));
 
+  for (let iter = 0; iter < KM_ITERS; iter++) {
+    const labPalette = palette.map(rgbToLab);
+
+    // Accumulate sums for centroid update
+    const sums = Array.from({ length: numColors }, () => ({ r: 0, g: 0, b: 0, count: 0 }));
+
+    for (let y = 0; y < height; y++) {
+      const rowStart = y * width;
+      for (let x = 0; x < width; x++) {
+        const i = rowStart + x;
+        const o = i * 4;
+        const pr = data[o], pg = data[o + 1], pb = data[o + 2];
+        let bestIdx = 0;
+        let bestDist = Infinity;
+        const pl = rgbToLab({ r: pr, g: pg, b: pb });
+        for (let j = 0; j < labPalette.length; j++) {
+          const dl = pl.l - labPalette[j].l;
+          const da = pl.a - labPalette[j].a;
+          const db = pl.b - labPalette[j].b;
+          const d = dl * dl + da * da + db * db;
+          if (d < bestDist) {
+            bestDist = d;
+            bestIdx = j;
+          }
+        }
+        sums[bestIdx].r += pr;
+        sums[bestIdx].g += pg;
+        sums[bestIdx].b += pb;
+        sums[bestIdx].count++;
+      }
+      if (y % PROGRESS_EVERY_ROWS === 0) {
+        onProgress?.(0.12 + ((iter + y / height) / KM_ITERS) * 0.18);
+      }
+    }
+
+    // Update palette
+    const newPalette: RGB[] = [];
+    for (let j = 0; j < numColors; j++) {
+      if (sums[j].count > 0) {
+        newPalette.push({
+          r: Math.round(sums[j].r / sums[j].count),
+          g: Math.round(sums[j].g / sums[j].count),
+          b: Math.round(sums[j].b / sums[j].count),
+        });
+      } else {
+        newPalette.push(palette[j]);
+      }
+    }
+    palette = newPalette;
+
+    // Progress: 0.12 → 0.30 over the iterations
+    onProgress?.(0.12 + ((iter + 1) / KM_ITERS) * 0.18);
+  }
+
+  // ── 3. Final assignment pass (dithering or nearest-neighbour) ───
   if (useDithering) {
-    ditherFloydSteinberg(data, width, height, palette, labPalette, indexed);
-  } else {
-    for (let i = 0; i < pixelCount; i++) {
-      const o = i * 4;
-      const pr = data[o], pg = data[o + 1], pb = data[o + 2];
-      let bestIdx = 0;
-      let bestDist = Infinity;
-      const pl = rgbToLab({ r: pr, g: pg, b: pb });
-      for (let j = 0; j < labPalette.length; j++) {
-        const d = labDistance(pl, labPalette[j]);
-        if (d < bestDist) {
-          bestDist = d;
-          bestIdx = j;
+    const labPalette = palette.map(rgbToLab);
+    ditherFloydSteinberg(
+      data, width, height, palette, labPalette, indexed,
+      (row) => {
+        if (row % PROGRESS_EVERY_ROWS === 0) {
+          onProgress?.(0.30 + 0.70 * (row / height));
         }
       }
-      indexed[i] = bestIdx;
+    );
+  } else {
+    // Clean assignment using final converged palette
+    const finalLab = palette.map(rgbToLab);
+    for (let y = 0; y < height; y++) {
+      const rowStart = y * width;
+      for (let x = 0; x < width; x++) {
+        const i = rowStart + x;
+        const o = i * 4;
+        const pr = data[o], pg = data[o + 1], pb = data[o + 2];
+        let bestIdx = 0;
+        let bestDist = Infinity;
+        const pl = rgbToLab({ r: pr, g: pg, b: pb });
+        for (let j = 0; j < finalLab.length; j++) {
+          const d = labDistance(pl, finalLab[j]);
+          if (d < bestDist) {
+            bestDist = d;
+            bestIdx = j;
+          }
+        }
+        indexed[i] = bestIdx;
+      }
+      if (y % PROGRESS_EVERY_ROWS === 0) {
+        onProgress?.(0.30 + 0.70 * (y / height));
+      }
     }
   }
 
+  onProgress?.(1.0);
   return { palette, indexed };
 }
 
 /**
- * Median-cut algorithm: recursively split color space.
+ * K-means++ centroid initialisation on a compact RGB sample.
+ *
+ * Picks K centroids with probability proportional to squared CIELAB
+ * distance from the nearest already-chosen centroid, which yields
+ * better spread than the older median-cut split strategy.
+ *
+ * `count` is the number of valid entries in the three arrays.
+ */
+function kMeansPlusPlusInit(
+  pixR: Float32Array,
+  pixG: Float32Array,
+  pixB: Float32Array,
+  count: number,
+  K: number
+): RGB[] {
+  if (count === 0) return [{ r: 128, g: 128, b: 128 }];
+
+  // Single-pass LAB conversion for the sample
+  const lab = new Float32Array(count * 3);
+  for (let i = 0; i < count; i++) {
+    const c = rgbToLab({ r: pixR[i], g: pixG[i], b: pixB[i] });
+    lab[i * 3]     = c.l;
+    lab[i * 3 + 1] = c.a;
+    lab[i * 3 + 2] = c.b;
+  }
+
+  // Squared distances to nearest centroid (initially all Infinity)
+  const minDist2 = new Float32Array(count).fill(Infinity);
+  const centroids: RGB[] = [];
+
+  // Helper: squared Euclidean distance in LAB between two sample indices
+  const sqDist = (ai: number, bi: number): number => {
+    const ao = ai * 3, bo = bi * 3;
+    const dl = lab[ao] - lab[bo];
+    const da = lab[ao + 1] - lab[bo + 1];
+    const db = lab[ao + 2] - lab[bo + 2];
+    return dl * dl + da * da + db * db;
+  };
+
+  // 1. Pick first centroid uniformly at random
+  const firstIdx = Math.floor(Math.random() * count);
+  centroids.push({ r: Math.round(pixR[firstIdx]), g: Math.round(pixG[firstIdx]), b: Math.round(pixB[firstIdx]) });
+
+  for (let i = 0; i < count; i++) {
+    minDist2[i] = sqDist(i, firstIdx);
+  }
+
+  // 2. Pick remaining centroids
+  while (centroids.length < K && centroids.length < count) {
+    // Sum all current min-dist-squared values
+    let total = 0;
+    for (let i = 0; i < count; i++) total += minDist2[i];
+
+    if (total < 1e-12) break; // degenerate: all remaining points coincide
+
+    // Weighted random choice
+    const threshold = Math.random() * total;
+    let accum = 0;
+    let chosen = count - 1;
+    for (let i = 0; i < count; i++) {
+      accum += minDist2[i];
+      if (accum >= threshold) { chosen = i; break; }
+    }
+
+    centroids.push({ r: Math.round(pixR[chosen]), g: Math.round(pixG[chosen]), b: Math.round(pixB[chosen]) });
+
+    // Update minDist2 against the new centroid
+    for (let i = 0; i < count; i++) {
+      const d = sqDist(i, chosen);
+      if (d < minDist2[i]) minDist2[i] = d;
+    }
+  }
+
+  // Pad with last centroid if we couldn't pick K distinct ones
+  while (centroids.length < K) {
+    centroids.push({ ...centroids[centroids.length - 1] });
+  }
+
+  return centroids;
+}
+
+/**
+ * Median-cut algorithm on a compact pixel representation.
+ * Buckets are `(start, end)` index ranges into a shared Uint32Array —
+ * splits never copy pixel data, instead they re-arrange the index
+ * buffer via counting sort by the dominant axis.
+ *
+ * @param pixR/pixG/pixB  Float32Arrays of length >= count holding the
+ *                        RGB values of every sampled pixel in `0..255`.
+ * @param count           Number of valid entries in the arrays.
+ * @param numColors       Target palette size.
+ * @returns final palette (averaged color per bucket).
+ *
  * Exported for reuse by auto-colors analysis.
  */
-export function medianCut(pixels: RGB[], numColors: number): RGB[] {
-  if (pixels.length === 0) return [{ r: 128, g: 128, b: 128 }];
+export function medianCut(
+  pixR: Float32Array,
+  pixG: Float32Array,
+  pixB: Float32Array,
+  count: number,
+  numColors: number
+): RGB[] {
+  if (count === 0) {
+    return [{ r: 128, g: 128, b: 128 }];
+  }
 
-  const initialBucket: ColorBucket = { pixels };
-  const buckets: ColorBucket[] = [initialBucket];
+  // Index buffer: indices[k] is the index into pixR/pixG/pixB that the
+  // k-th slot of the working array refers to. Sorted by axis in place.
+  const indices = new Uint32Array(count);
+  for (let i = 0; i < count; i++) indices[i] = i;
 
-  while (buckets.length < numColors) {
-    // Find bucket with largest color range
+  // Bucket ranges into `indices`. Each bucket = indices[start..end).
+  const bucketStart = new Int32Array(numColors);
+  const bucketEnd = new Int32Array(numColors);
+  bucketStart[0] = 0;
+  bucketEnd[0] = count;
+  let bucketCount = 1;
+
+  // Reusable temp + histogram (allocated once, used for every split).
+  const temp = new Uint32Array(count);
+  const hist = new Uint32Array(256);
+
+  while (bucketCount < numColors) {
+    // Pick the bucket with the largest range on any axis
     let maxRange = -1;
-    let maxIdx = 0;
+    let maxBucket = -1;
+    let maxAxis = 0;
 
-    for (let i = 0; i < buckets.length; i++) {
-      const b = buckets[i];
-      if (b.pixels.length < 2) continue;
+    for (let i = 0; i < bucketCount; i++) {
+      const s = bucketStart[i];
+      const e = bucketEnd[i];
+      const len = e - s;
+      if (len < 2) continue;
 
-      let rMin = 255, rMax = 0;
-      let gMin = 255, gMax = 0;
-      let bMin = 255, bMax = 0;
+      let rMin = Infinity, rMax = -Infinity;
+      let gMin = Infinity, gMax = -Infinity;
+      let bMin = Infinity, bMax = -Infinity;
 
-      for (const p of b.pixels) {
-        if (p.r < rMin) rMin = p.r;
-        if (p.r > rMax) rMax = p.r;
-        if (p.g < gMin) gMin = p.g;
-        if (p.g > gMax) gMax = p.g;
-        if (p.b < bMin) bMin = p.b;
-        if (p.b > bMax) bMax = p.b;
+      for (let k = s; k < e; k++) {
+        const idx = indices[k];
+        const r = pixR[idx], g = pixG[idx], b = pixB[idx];
+        if (r < rMin) rMin = r;
+        if (r > rMax) rMax = r;
+        if (g < gMin) gMin = g;
+        if (g > gMax) gMax = g;
+        if (b < bMin) bMin = b;
+        if (b > bMax) bMax = b;
       }
 
       const rangeR = rMax - rMin;
       const rangeG = gMax - gMin;
       const rangeB = bMax - bMin;
-      const range = Math.max(rangeR, rangeG, rangeB);
 
-      if (range > maxRange) {
-        maxRange = range;
-        maxIdx = i;
+      const best = Math.max(rangeR, rangeG, rangeB);
+      if (best > maxRange) {
+        maxRange = best;
+        maxBucket = i;
+        maxAxis =
+          rangeR >= rangeG && rangeR >= rangeB ? 0 :
+          rangeG >= rangeB ? 1 : 2;
       }
     }
 
-    if (maxRange <= 0) break;
+    if (maxBucket < 0) break; // no splittable bucket left
 
-    const bucket = buckets[maxIdx];
-    const ps = bucket.pixels;
+    // Sort that bucket by maxAxis using counting sort (256 bins, O(N+256))
+    const sStart = bucketStart[maxBucket];
+    const sEnd = bucketEnd[maxBucket];
+    const sLen = sEnd - sStart;
+    const axisArr = maxAxis === 0 ? pixR : maxAxis === 1 ? pixG : pixB;
 
-    // Find the axis with the largest range
-    let rMin = 255, rMax = 0, gMin = 255, gMax = 0, bMin = 255, bMax = 0;
-    for (const p of ps) {
-      rMin = Math.min(rMin, p.r); rMax = Math.max(rMax, p.r);
-      gMin = Math.min(gMin, p.g); gMax = Math.max(gMax, p.g);
-      bMin = Math.min(bMin, p.b); bMax = Math.max(bMax, p.b);
+    hist.fill(0);
+    for (let k = sStart; k < sEnd; k++) {
+      const v = axisArr[indices[k]];
+      const bin = v < 0 ? 0 : v > 255 ? 255 : v | 0;
+      hist[bin]++;
+    }
+    let cum = 0;
+    for (let bin = 0; bin < 256; bin++) {
+      const h = hist[bin];
+      hist[bin] = cum;
+      cum += h;
+    }
+    // Snapshot bucket to temp, then place via the histogram's running offset.
+    for (let k = sStart; k < sEnd; k++) {
+      temp[k - sStart] = indices[k];
+    }
+    for (let k = 0; k < sLen; k++) {
+      const idx = temp[k];
+      const v = axisArr[idx];
+      const bin = v < 0 ? 0 : v > 255 ? 255 : v | 0;
+      indices[sStart + hist[bin]++] = idx;
     }
 
-    const rangeR = rMax - rMin;
-    const rangeG = gMax - gMin;
-    const rangeB = bMax - bMin;
-
-    let sortFn: (a: RGB, b: RGB) => number;
-    if (rangeR >= rangeG && rangeR >= rangeB) {
-      sortFn = (a, b) => a.r - b.r;
-    } else if (rangeG >= rangeR && rangeG >= rangeB) {
-      sortFn = (a, b) => a.g - b.g;
-    } else {
-      sortFn = (a, b) => a.b - b.b;
-    }
-
-    ps.sort(sortFn);
-    const mid = Math.floor(ps.length / 2);
-
-    buckets.splice(maxIdx, 1, { pixels: ps.slice(0, mid) }, { pixels: ps.slice(mid) });
+    // Split at the midpoint
+    const mid = Math.floor(sLen / 2);
+    bucketEnd[maxBucket] = sStart + mid;
+    bucketStart[bucketCount] = sStart + mid;
+    bucketEnd[bucketCount] = sEnd;
+    bucketCount++;
   }
 
-  // Average color of each bucket
-  return buckets.map(b => {
-    const ps = b.pixels;
-    if (ps.length === 0) return { r: 128, g: 128, b: 128 };
-    let rSum = 0, gSum = 0, bSum = 0;
-    for (const p of ps) {
-      rSum += p.r;
-      gSum += p.g;
-      bSum += p.b;
+  // Average each bucket into a final palette color
+  const result: RGB[] = [];
+  for (let i = 0; i < bucketCount; i++) {
+    const s = bucketStart[i];
+    const e = bucketEnd[i];
+    const len = e - s;
+    if (len === 0) {
+      result.push({ r: 128, g: 128, b: 128 });
+      continue;
     }
-    return {
-      r: Math.round(rSum / ps.length),
-      g: Math.round(gSum / ps.length),
-      b: Math.round(bSum / ps.length),
-    };
-  });
+    let rSum = 0, gSum = 0, bSum = 0;
+    for (let k = s; k < e; k++) {
+      const idx = indices[k];
+      rSum += pixR[idx];
+      gSum += pixG[idx];
+      bSum += pixB[idx];
+    }
+    result.push({
+      r: Math.round(rSum / len),
+      g: Math.round(gSum / len),
+      b: Math.round(bSum / len),
+    });
+  }
+
+  return result;
 }
 
 /**
@@ -166,7 +420,8 @@ function ditherFloydSteinberg(
   height: number,
   palette: RGB[],
   labPalette: Array<{ l: number; a: number; b: number }>,
-  indexed: Uint16Array
+  indexed: Uint16Array,
+  onRow?: (row: number) => void
 ): void {
   // Work in floating point for error diffusion
   const errR = new Float32Array(width * height);
@@ -227,6 +482,7 @@ function ditherFloydSteinberg(
       spread(0, 1, 5);    // below
       spread(1, 1, 1);    // below-right
     }
+    onRow?.(y);
   }
 }
 
@@ -237,13 +493,16 @@ export function refinePalette(
   data: Uint8ClampedArray,
   palette: RGB[],
   indexed: Uint16Array,
-  iterations: number = 3
+  iterations: number = 3,
+  onProgress?: ProgressFn
 ): { palette: RGB[]; indexed: Uint16Array } {
   const pixelCount = indexed.length;
   const numColors = palette.length;
   let currentPalette = [...palette];
 
   for (let iter = 0; iter < iterations; iter++) {
+    onProgress?.(iter / iterations);
+
     // Accumulate color sums for each cluster
     const sums = Array.from({ length: numColors }, () => ({ r: 0, g: 0, b: 0, count: 0 }));
 
@@ -289,5 +548,6 @@ export function refinePalette(
     }
   }
 
+  onProgress?.(1.0);
   return { palette: currentPalette, indexed };
 }

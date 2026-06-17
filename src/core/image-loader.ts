@@ -1,6 +1,6 @@
 // ─── Image Loader ───────────────────────────────────────────────────
 import type { ProcessedImage, ImageData as AppImageData } from './types';
-import { MAX_WORKING_SIZE } from './types';
+import { DEFAULT_MAX_WORKING_WIDTH } from './types';
 
 /**
  * Create an app ImageData wrapper from a canvas
@@ -19,9 +19,13 @@ function wrapCanvas(canvas: HTMLCanvasElement): AppImageData {
 
 /**
  * Load an image file into a ProcessedImage.
- * Down-scales to MAX_WORKING_SIZE for processing while keeping original for export.
+ *
+ * @param maxWidth  Max working width in pixels. 0 or Infinity = no downscale.
+ *                  Images wider than this are uniformly downscaled before the
+ *                  pipeline for speed/memory. The original full-res canvas is
+ *                  always preserved for high-quality export.
  */
-export async function loadImage(file: File): Promise<ProcessedImage> {
+export async function loadImage(file: File, maxWidth: number = DEFAULT_MAX_WORKING_WIDTH): Promise<ProcessedImage> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error('Не удалось прочитать файл'));
@@ -29,7 +33,28 @@ export async function loadImage(file: File): Promise<ProcessedImage> {
       const img = new Image();
       img.onerror = () => reject(new Error('Не удалось декодировать изображение'));
       img.onload = () => {
-        // Original
+        const capEnabled = Number.isFinite(maxWidth) && maxWidth > 0;
+        const needDownscale = capEnabled && img.width > maxWidth;
+
+        if (!needDownscale) {
+          // No downscale — single canvas for both `working` and `original`.
+          const canvas = document.createElement('canvas');
+          canvas.width = img.width;
+          canvas.height = img.height;
+          const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
+          ctx.drawImage(img, 0, 0);
+          const imageData = wrapCanvas(canvas);
+          resolve({
+            original: imageData,
+            working: imageData,
+            scale: 1,
+          });
+          return;
+        }
+
+        // Downscale path — keep the original full-resolution canvas
+        // around so high-quality export is still possible, but do the
+        // pipeline on the smaller working copy for speed/memory.
         const origCanvas = document.createElement('canvas');
         origCanvas.width = img.width;
         origCanvas.height = img.height;
@@ -37,10 +62,7 @@ export async function loadImage(file: File): Promise<ProcessedImage> {
         origCtx.drawImage(img, 0, 0);
         const original = wrapCanvas(origCanvas);
 
-        // Working copy (downscaled if needed)
-        const maxDim = Math.max(img.width, img.height);
-        const scale = maxDim > MAX_WORKING_SIZE ? MAX_WORKING_SIZE / maxDim : 1;
-
+        const scale = maxWidth / img.width;
         const workW = Math.round(img.width * scale);
         const workH = Math.round(img.height * scale);
 
@@ -48,7 +70,6 @@ export async function loadImage(file: File): Promise<ProcessedImage> {
         workCanvas.width = workW;
         workCanvas.height = workH;
         const workCtx = workCanvas.getContext('2d', { willReadFrequently: true })!;
-        // High quality downscale
         workCtx.imageSmoothingEnabled = true;
         workCtx.imageSmoothingQuality = 'high';
         workCtx.drawImage(img, 0, 0, workW, workH);

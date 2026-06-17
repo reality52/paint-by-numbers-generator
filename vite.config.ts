@@ -80,7 +80,19 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,svg,png,woff2,wasm,mjs}'],
-        maximumFileSizeToCacheInBytes: 15 * 1024 * 1024, // 15MB — ort-wasm-simd-threaded.wasm is ~13MB
+        // Exclude ALL ONNX-runtime assets from precache so users with
+        // `useAiSegmentation === false` download ZERO ONNX code at install:
+        //   - The ~13 MB WASM blob (`ort-wasm-simd-threaded.{wasm,mjs}`)
+        //   - The lazy JS chunk wrapping onnxruntime-web/wasm (`ort.wasm.bundle.min-*.js`)
+        //   - The U2-Net model itself (`models/u2netp.onnx`)
+        // All of them are fetched on demand via the runtimeCaching rule below
+        // the first time the user actually toggles AI segmentation.
+        globIgnores: [
+          '**/ort-wasm-*',
+          '**/ort.wasm.bundle.min-*',
+          '**/models/u2netp.*',
+          '**/u2netp.*',
+        ],
         runtimeCaching: [
           {
             urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
@@ -88,6 +100,20 @@ export default defineConfig({
             options: {
               cacheName: 'google-fonts-cache',
               expiration: { maxEntries: 10, maxAgeSeconds: 60 * 60 * 24 * 365 },
+              cacheableResponse: { statuses: [0, 200] },
+            },
+          },
+          {
+            // Match any URL pointing to ONNX runtime assets — both
+            // un-hashed root copies (`/ort-wasm-*.{wasm,mjs}`) and hashed
+            // versions under `/assets/`, plus the .onnx model file. The
+            // handler caches them aggressively (CacheFirst + 1y TTL) so
+            // the second AI run is offline-friendly.
+            urlPattern: /\/(?:(?:assets\/)?(?:ort-wasm[^/]+|ort\.wasm\.bundle\.min[^/]+)|models\/u2netp\.onnx)(?:\.(wasm|mjs|js|onnx))?$/,
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'onnxruntime',
+              expiration: { maxEntries: 8, maxAgeSeconds: 60 * 60 * 24 * 365 },
               cacheableResponse: { statuses: [0, 200] },
             },
           },
@@ -105,6 +131,20 @@ export default defineConfig({
   resolve: {
     alias: {
       'html2canvas': resolve(__dirname, 'src/stubs/html2canvas-stub.ts'),
+    },
+  },
+  // Emit workers as ES modules so Rollup can code-split dynamic
+  // `import()` calls inside them. Default 'iife' would break the lazy
+  // ONNX-runtime chunk we now create in `ai-segmentation.ts`.
+  worker: {
+    format: 'es',
+  },
+  build: {
+    rollupOptions: {
+      output: {
+        // Make the dynamic-import chunk self-explanatory in build output.
+        chunkFileNames: 'assets/[name]-[hash].js',
+      },
     },
   },
 });
